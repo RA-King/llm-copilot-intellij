@@ -39,7 +39,7 @@ public final class CodeReview {
         return " ".repeat(Math.max(0, width - s.length())) + s;
     }
 
-    private static final Pattern HUNK = Pattern.compile("^@@ -\\d+(?:,\\d+)? \\+(\\d+)(?:,\\d+)? @@");
+    private static final Pattern HUNK = Pattern.compile("^@@ -\\d+(?:,(\\d+))? \\+(\\d+)(?:,(\\d+))? @@");
 
     /**
      * A unified diff rewritten so every line still in the file carries its new
@@ -48,29 +48,47 @@ public final class CodeReview {
     public static String annotateDiff(String diff) {
         List<String> out = new ArrayList<>();
         int newLine = 0;
-        boolean inHunk = false;
+        // Lines still to come in the current hunk, old side and new side. While either
+        // is above zero, "--- x" is a removed "-- x" (an SQL comment, say), not a header.
+        int oldLeft = 0;
+        int newLeft = 0;
 
         for (String line : diff.replace("\r\n", "\n").split("\n", -1)) {
-            if (line.startsWith("diff --git")) { inHunk = false; continue; }
+            if (oldLeft > 0 || newLeft > 0) {
+                if (line.startsWith("+")) {
+                    out.add(pad(String.valueOf(newLine++), 5) + " + " + line.substring(1));
+                    newLeft--;
+                    continue;
+                }
+                if (line.startsWith("-")) {
+                    out.add("      - " + line.substring(1));
+                    oldLeft--;
+                    continue;
+                }
+                if (line.startsWith(" ") || line.isEmpty()) {
+                    out.add(pad(String.valueOf(newLine++), 5) + "   " + (line.isEmpty() ? "" : line.substring(1)));
+                    oldLeft--;
+                    newLeft--;
+                    continue;
+                }
+                if (line.startsWith("\\")) continue;
+                // Anything else means the hunk ended early; read it as a header.
+                oldLeft = newLeft = 0;
+            }
+
             if (line.startsWith("+++ ")) {
                 String target = line.substring(4).replaceFirst("^b/", "");
                 if (!target.equals("/dev/null")) out.add("=== " + target);
                 continue;
             }
-            if (line.startsWith("--- ") || line.startsWith("index ") || line.matches("^(new|deleted) file mode.*")) continue;
 
             Matcher hunk = HUNK.matcher(line);
             if (hunk.find()) {
-                newLine = Integer.parseInt(hunk.group(1));
-                inHunk = true;
+                oldLeft = hunk.group(1) == null ? 1 : Integer.parseInt(hunk.group(1));
+                newLine = Integer.parseInt(hunk.group(2));
+                newLeft = hunk.group(3) == null ? 1 : Integer.parseInt(hunk.group(3));
                 out.add("   …");
-                continue;
             }
-            if (!inHunk) continue;
-
-            if (line.startsWith("+"))      out.add(pad(String.valueOf(newLine++), 5) + " + " + line.substring(1));
-            else if (line.startsWith("-")) out.add("      - " + line.substring(1));
-            else if (line.startsWith(" ")) out.add(pad(String.valueOf(newLine++), 5) + "   " + line.substring(1));
         }
         return String.join("\n", out);
     }
