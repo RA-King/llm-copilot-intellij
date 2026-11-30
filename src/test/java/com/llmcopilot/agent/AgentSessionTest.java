@@ -139,4 +139,43 @@ class AgentSessionTest {
             new Recorder(), OPTIONS, () -> false);
         assertEquals("a.ts", args.get(0).get("path").getAsString());
     }
+
+    // ── Steering ─────────────────────────────────────────────────────────────
+
+    @Test void addsWhatTheUserTypedToTheNextTurnJoinedToTheToolResult() {
+        Scripted model = new Scripted(call("read_file", "{\"path\": \"a.ts\"}"), "Done.");
+        List<String> typed = new ArrayList<>();
+        Fake tools = new Fake(c -> { typed.add("use tabs, not spaces"); return new Outcome(true, "contents", "read"); });
+        AgentSession.Options options = new AgentSession.Options(10, 100_000, "env", () -> {
+            List<String> taken = new ArrayList<>(typed);
+            typed.clear();
+            return taken;
+        });
+
+        AgentSession.run("t", model, tools, new Recorder(), options, () -> false);
+
+        assertEquals("Result of read_file:\ncontents\n\nThe user adds, while you work: use tabs, not spaces", model.lastSent(1));
+        assertEquals(2, model.seen.get(1).stream().filter(m -> m.role().equals("user")).count());
+    }
+
+    @Test void givesAMessageTypedDuringTheFinalAnswerOneMoreTurn() {
+        Scripted model = new Scripted("All done.", "README updated too.");
+        int[] asked = { 0 };
+        AgentSession.Options options = new AgentSession.Options(10, 100_000, "env",
+            () -> asked[0]++ == 1 ? List.of("also update the README") : List.of());
+
+        Result result = AgentSession.run("t", model, ok(), new Recorder(), options, () -> false);
+
+        assertEquals(new Result(Status.DONE, "README updated too.", 2), result);
+        List<ChatMessage> sent = model.seen.get(1);
+        assertEquals("The user adds, while you work: also update the README", sent.get(sent.size() - 1).content());
+        assertEquals("All done.", sent.get(sent.size() - 2).content());
+    }
+
+    @Test void finishesNormallyWhenNothingWasTyped() {
+        Scripted model = new Scripted("Nothing to do.");
+        Result result = AgentSession.run("t", model, ok(), new Recorder(), OPTIONS, () -> false);
+        assertEquals(Status.DONE, result.status());
+        assertEquals(1, model.seen.size());
+    }
 }

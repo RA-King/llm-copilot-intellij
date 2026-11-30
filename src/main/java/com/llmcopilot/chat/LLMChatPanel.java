@@ -75,6 +75,15 @@ public class LLMChatPanel extends JPanel {
     private boolean includeContext = true;   // toggled by context button
     private final AtomicBoolean cancelled = new AtomicBoolean(false);
     private volatile boolean running = false;
+    /** True while the request running is an agent task, which typing then steers. */
+    private volatile boolean agentRunning = false;
+    /** What the user typed for the agent run in progress; it reads these before its next turn. */
+    private final List<String> steering = Collections.synchronizedList(new ArrayList<>());
+    /** Requests made while another was running, started one by one once it is done. EDT only. */
+    private final Deque<Queued> queued = new ArrayDeque<>();
+    private final JPanel queuePanel = new JPanel();
+
+    private record Queued(String label, Runnable start) {}
     private List<PromptFiles.PromptFile> promptFiles = List.of();
     private final JComboBox<String> modeBox = new JComboBox<>(new String[] { "Ask", "Agent" });
     /** Commands the user said to always run, for the life of this window. */
@@ -161,7 +170,7 @@ public class LLMChatPanel extends JPanel {
             @Override public void keyPressed(KeyEvent e) {
                 if (e.getKeyCode() == KeyEvent.VK_ENTER && !e.isShiftDown()) {
                     e.consume();
-                    if (!running) send();
+                    onEnter(e.isControlDown() || e.isMetaDown());
                 }
             }
         });
@@ -193,8 +202,12 @@ public class LLMChatPanel extends JPanel {
         btnRow.add(clearBtn);
         btnRow.add(sendBtn);
 
+        queuePanel.setLayout(new BoxLayout(queuePanel, BoxLayout.Y_AXIS));
+        queuePanel.setVisible(false);
+
         JPanel inputRow = new JPanel(new BorderLayout(0, 4));
         inputRow.setBorder(JBUI.Borders.empty(6));
+        inputRow.add(queuePanel, BorderLayout.NORTH);
         inputRow.add(new JBScrollPane(inputArea), BorderLayout.CENTER);
         inputRow.add(btnRow, BorderLayout.SOUTH);
 
@@ -220,8 +233,8 @@ public class LLMChatPanel extends JPanel {
 
     /** Pre-fill the input box and optionally trigger send (used from actions) */
     public void askWith(String userMessage) {
-        inputArea.setText(userMessage);
-        send();
+        if (running) { enqueue(userMessage, () -> submit(userMessage)); return; }
+        submit(userMessage.trim());
     }
 
     /** Called from actions that just want to show a result without requesting */
@@ -237,6 +250,7 @@ public class LLMChatPanel extends JPanel {
      * so the user can carry straight on asking about it.
      */
     public void ask(String display, List<LLMClient.ChatMessage> messages) {
+        if (running) { enqueue(display, () -> ask(display, messages)); return; }
         appendUserBubble(display);
         streamReply(() -> messages, EditorContextProvider.getActive(project), true);
     }
@@ -263,10 +277,62 @@ public class LLMChatPanel extends JPanel {
 
     // ── Send logic ────────────────────────────────────────────────────────────
 
+    /**
+     * Enter while idle sends. While a reply is coming, an empty box stops it;
+     * text steers a running agent, or waits in the queue — always the queue
+     * with Ctrl/Cmd+Enter.
+     */
+    private void onEnter(boolean queue) {
+        String raw = inputArea.getText().trim();
+        if (!running) { send(); return; }
+        if (raw.isEmpty()) { cancelled.set(true); return; }
+        inputArea.setText("");
+        if (agentRunning && !queue) {
+            steering.add(raw);
+            appendUserBubble(raw + "\n\n[while it works]");
+            return;
+        }
+        enqueue(raw, () -> submit(raw));
+    }
+
+    private void enqueue(String label, Runnable start) {
+        queued.add(new Queued(label, start));
+        renderQueue();
+    }
+
+    private void renderQueue() {
+        queuePanel.removeAll();
+        for (Queued q : queued) {
+            JPanel row = new JPanel(new BorderLayout(6, 0));
+            String text = q.label().replace('\n', ' ');
+            JLabel label = new JLabel("Queued: " + (text.length() > 80 ? text.substring(0, 80) + "…" : text));
+            label.setToolTipText(q.label());
+            label.setForeground(Color.GRAY);
+            row.add(label, BorderLayout.CENTER);
+            row.add(linkButton("✕", "Take it back out of the queue", () -> { queued.remove(q); renderQueue(); }), BorderLayout.EAST);
+            queuePanel.add(row);
+        }
+        queuePanel.setVisible(!queued.isEmpty());
+        queuePanel.revalidate();
+        queuePanel.repaint();
+    }
+
+    private void startQueued() {
+        if (running || queued.isEmpty()) return;
+        Queued next = queued.poll();
+        renderQueue();
+        next.start().run();
+    }
+
     private void send() {
         String raw = inputArea.getText().trim();
         if (raw.isEmpty() || running) return;
         inputArea.setText("");
+        submit(raw);
+    }
+
+    private void submit(String raw) {
+        if (raw.isEmpty() || running) return;
 
         // Capture editor context at send time
         EditorContextProvider.EditorContext ctx = includeContext
@@ -363,7 +429,7 @@ public class LLMChatPanel extends JPanel {
                     if (updateQueued.compareAndSet(false, true)) {
                         ApplicationManager.getApplication().invokeLater(() -> {
                             updateQueued.set(false);
-                            if (!running) return;
+                            if (!running || conversation.get() != started) return;
                             removeThinkingBubble(thinking);
                             live[0] = replaceLive(live[0], streamed.toString());
                         });
@@ -380,6 +446,8 @@ public class LLMChatPanel extends JPanel {
                 final String finalResp = resp;
                 ApplicationManager.getApplication().invokeLater(() -> {
                     setRunning(false);
+                    // A conversation cleared while this was streaming has moved on without it.
+                    if (conversation.get() != started) return;
                     removeThinkingBubble(thinking);
                     removeLive(live[0]);
                     if (!finalResp.isEmpty()) appendAssistantMessage(finalResp, ctx);
@@ -390,6 +458,7 @@ public class LLMChatPanel extends JPanel {
                 final String err = "Error: " + (ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName());
                 ApplicationManager.getApplication().invokeLater(() -> {
                     setRunning(false);
+                    if (conversation.get() != started) return;
                     removeThinkingBubble(thinking);
                     removeLive(live[0]);
                     appendErrorBubble(err);
@@ -410,8 +479,15 @@ public class LLMChatPanel extends JPanel {
     private void setRunning(boolean value) {
         running = value;
         if (value) cancelled.set(false);
+        else agentRunning = false;
         sendBtn.setText(value ? "Stop ■" : "Send ↵");
         sendBtn.setEnabled(true);
+        String queueKey = (System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("mac") ? "Cmd" : "Ctrl") + "+Enter";
+        inputArea.setToolTipText(!value ? null : agentRunning
+            ? "Enter steers the agent now · " + queueKey + " queues for after it finishes"
+            : "Enter queues a follow-up for when this reply is done");
+        // Let whatever finished the last request settle before the next one starts.
+        if (!value && !queued.isEmpty()) SwingUtilities.invokeLater(this::startQueued);
     }
 
     /** Swaps the streaming bubble for one holding the text so far, in the same place. */
@@ -498,8 +574,12 @@ public class LLMChatPanel extends JPanel {
         }
         appendUserBubble(raw, raw);
         JLabel thinking = appendThinkingBubble();
+        agentRunning = true;
+        steering.clear();
         setRunning(true);
         int started = conversation.get();
+        List<String> steered = new CopyOnWriteArrayList<>();
+        List<JLabel> stepLines = new ArrayList<>();
 
         Editor editor = FileEditorManager.getInstance(project).getSelectedTextEditor();
         String relPath = activeRelativePath();
@@ -519,11 +599,15 @@ public class LLMChatPanel extends JPanel {
                     turn.set(new Turn());
                     ApplicationManager.getApplication().invokeLater(() -> removeThinkingBubble(thinking));
                 }
-                @Override public void turnText(String text) { turn.get().show(text); }
+                @Override public void turnText(String text) {
+                    if (conversation.get() == started) turn.get().show(text);
+                }
                 @Override public void toolStarted(AgentProtocol.ToolCall call) { }
                 @Override public void toolFinished(AgentProtocol.ToolCall call, AgentSession.Outcome outcome) {
-                    ApplicationManager.getApplication().invokeLater(() ->
-                        appendStepLine((outcome.ok() ? "✓ " : "✗ ") + outcome.summary(), outcome.ok()));
+                    ApplicationManager.getApplication().invokeLater(() -> {
+                        if (conversation.get() != started) return;
+                        stepLines.add(appendStepLine((outcome.ok() ? "✓ " : "✗ ") + outcome.summary(), outcome.ok()));
+                    });
                 }
             };
 
@@ -550,7 +634,16 @@ public class LLMChatPanel extends JPanel {
                 result = AgentSession.run(task,
                     (msgs, onDelta, cancel) -> LLMClient.chatStream(CustomInstructions.withInstructions(msgs, instructions), onDelta, cancel, 4096),
                     tools, observer,
-                    new AgentSession.Options(settings.getAgentMaxSteps(), 60_000, environment),
+                    new AgentSession.Options(settings.getAgentMaxSteps(), 60_000, environment, () -> {
+                        if (conversation.get() != started) return List.of();
+                        List<String> taken;
+                        synchronized (steering) {
+                            taken = new ArrayList<>(steering);
+                            steering.clear();
+                        }
+                        steered.addAll(taken);
+                        return taken;
+                    }),
                     cancelled::get);
             } catch (Exception ex) {
                 result = new AgentSession.Result(AgentSession.Status.ERROR,
@@ -565,29 +658,76 @@ public class LLMChatPanel extends JPanel {
             };
             // The task as asked, not with the earlier conversation folded in, or every run would repeat it.
             if (conversation.get() == started) {
+                if (!steered.isEmpty()) {
+                    StringBuilder added = new StringBuilder(asked).append("\n\nAdded while it worked:");
+                    for (String s : steered) added.append("\n- ").append(s);
+                    asked = added.toString();
+                }
                 history.add(new LLMClient.ChatMessage("user", asked));
                 history.add(new LLMClient.ChatMessage("assistant", summary.isEmpty() ? "(no summary)" : summary));
             }
 
             ApplicationManager.getApplication().invokeLater(() -> {
                 setRunning(false);
+                if (conversation.get() != started) return;
                 removeThinkingBubble(thinking);
                 if (finalResult.status() != AgentSession.Status.DONE && !summary.isEmpty()) {
                     if (finalResult.status() == AgentSession.Status.ERROR) appendErrorBubble(summary);
                     else appendSystemMessage(summary);
                 }
                 if (!tools.originals().isEmpty()) addMessage(changesPanel(tools));
-                appendStepLine(finalResult.steps() + " step" + (finalResult.steps() == 1 ? "" : "s"), true);
+                String steps = finalResult.steps() + " step" + (finalResult.steps() == 1 ? "" : "s");
+                if (stepLines.isEmpty()) appendStepLine(steps, true);
+                else foldSteps(stepLines, steps);
             });
         });
     }
 
-    private void appendStepLine(String text, boolean ok) {
+    private JLabel appendStepLine(String text, boolean ok) {
         JLabel label = new JLabel("  " + text);
         label.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 11));
         label.setForeground(ok ? Color.GRAY : COL_ERR_FG);
         label.setAlignmentX(Component.LEFT_ALIGNMENT);
         addMessage(label);
+        return label;
+    }
+
+    /** Once a run is over its tool calls fold into one line, which opens them again. */
+    private void foldSteps(List<JLabel> lines, String steps) {
+        long failed = lines.stream().filter(l -> l.getForeground().equals(COL_ERR_FG)).count();
+        String title = steps + " · " + lines.size() + " tool call" + (lines.size() == 1 ? "" : "s")
+            + (failed > 0 ? " (" + failed + " failed)" : "");
+        // Each line and the spacer addMessage put after it.
+        List<Component> folded = new ArrayList<>();
+        for (JLabel line : lines) {
+            int at = indexOf(line);
+            if (at < 0) continue;
+            folded.add(line);
+            if (at + 1 < messagesPanel.getComponentCount()) folded.add(messagesPanel.getComponent(at + 1));
+        }
+        JButton toggle = linkButton("▸ " + title, "Show the tool calls", () -> { });
+        toggle.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 11));
+        toggle.setForeground(Color.GRAY);
+        toggle.addActionListener(e -> {
+            boolean open = !folded.get(0).isVisible();
+            for (Component c : folded) c.setVisible(open);
+            toggle.setText((open ? "▾ " : "▸ ") + title);
+            toggle.setToolTipText(open ? "Hide the tool calls" : "Show the tool calls");
+            messagesPanel.revalidate();
+            messagesPanel.repaint();
+        });
+        JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
+        row.setOpaque(false);
+        row.add(toggle);
+        int first = folded.isEmpty() ? -1 : indexOf(folded.get(0));
+        for (Component c : folded) c.setVisible(false);
+        if (first < 0) { addMessage(row); return; }
+        row.setAlignmentX(Component.LEFT_ALIGNMENT);
+        row.setMaximumSize(new Dimension(Integer.MAX_VALUE, row.getPreferredSize().height));
+        messagesPanel.add(row, first);
+        messagesPanel.add(Box.createVerticalStrut(6), first + 1);
+        messagesPanel.revalidate();
+        messagesPanel.repaint();
     }
 
     /** The files an agent run touched, each with a diff, and a way to put them all back. */
@@ -1103,6 +1243,9 @@ public class LLMChatPanel extends JPanel {
         cancelled.set(true);
         conversation.incrementAndGet();
         history.clear();
+        steering.clear();
+        queued.clear();
+        renderQueue();
         messagesPanel.removeAll();
         messagesPanel.revalidate();
         messagesPanel.repaint();

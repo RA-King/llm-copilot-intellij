@@ -174,6 +174,14 @@ provider's function calling, so it works with every provider, though larger mode
 follow it far more reliably than small local ones. The step limit (25) and the
 command timeout (120 s) are in the settings.
 
+You don't have to wait for a run to finish. Typing while it works and pressing
+**Enter** steers it: the agent reads your message before its next step, or after the
+answer it was writing. **Ctrl+Enter** (**Cmd+Enter** on macOS) queues the message
+instead, to be sent once the run is over, and Enter during an Ask reply queues it the
+same way, as do actions and quick fixes started while the chat is busy. Queued
+messages wait above the input box, where **✕** takes one back out. When a run ends,
+its tool calls fold into one "*N* steps" line that opens them again.
+
 **Repository instructions and prompt files.** The plugin reads the same files
 GitHub Copilot does, so a repository set up for one works with the other.
 `.github/copilot-instructions.md` and `AGENTS.md` apply to every chat request;
