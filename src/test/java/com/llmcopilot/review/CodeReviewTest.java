@@ -40,6 +40,34 @@ class CodeReviewTest {
         assertEquals("   …\n      - gone", CodeReview.annotateDiff(diff));
     }
 
+    @Test void keepsRemovedAndAddedLinesThatLookLikeFileHeaders() {
+        String diff = String.join("\n",
+            "diff --git a/q.sql b/q.sql",
+            "--- a/q.sql",
+            "+++ b/q.sql",
+            "@@ -1,3 +1,3 @@",
+            "--- old comment",
+            "+++ counter",
+            " select 1;",
+            " from t;");
+        assertEquals(String.join("\n",
+            "=== q.sql",
+            "   …",
+            "      - -- old comment",
+            "    1 + ++ counter",
+            "    2   select 1;",
+            "    3   from t;"), CodeReview.annotateDiff(diff));
+    }
+
+    @Test void readsTheNextFileAfterAHunkEnds() {
+        String diff = String.join("\n",
+            "diff --git a/a b/a", "--- a/a", "+++ b/a", "@@ -1 +1 @@", "-x", "+y",
+            "\\ No newline at end of file",
+            "diff --git a/b b/b", "--- a/b", "+++ b/b", "@@ -5,0 +6,1 @@", "+z");
+        assertEquals(String.join("\n", "=== a", "   …", "      - x", "    1 + y", "=== b", "   …", "    6 + z"),
+            CodeReview.annotateDiff(diff));
+    }
+
     @Test void readsTheRequestedFormatAndItsCommonVariations() {
         List<Finding> findings = CodeReview.parseFindings(String.join("\n",
             "src/a.ts:12: error: Promise is not awaited.",

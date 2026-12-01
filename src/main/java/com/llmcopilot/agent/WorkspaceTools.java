@@ -44,6 +44,7 @@ public final class WorkspaceTools implements AgentSession.Tools {
         "node_modules", ".git", "out", "dist", "build", "target", ".venv", "venv", "__pycache__",
         ".next", "coverage", ".gradle", ".idea");
     private static final int READ_CHUNK = 400;
+    private static final int MAX_PROBLEMS = 80;
     private static final int MAX_OUTPUT = 4 * 1024 * 1024;
 
     private final Project project;
@@ -142,7 +143,7 @@ public final class WorkspaceTools implements AgentSession.Tools {
         Integer to = AgentProtocol.intArg(call, "end_line");
         int start = Math.max(1, from != null ? from : 1);
         // An end before the start reads one chunk from the start rather than failing.
-        int end = Math.min(total, Math.min(Math.max(start, to != null ? to : start + READ_CHUNK - 1), start + READ_CHUNK - 1));
+        int end = Math.min(total, Math.min(to != null && to >= start ? to : start + READ_CHUNK - 1, start + READ_CHUNK - 1));
         if (start > total) return new AgentSession.Outcome(false, rel + " has only " + total + " lines.", "Read " + rel + ": past the end");
         String text = String.join("\n", Arrays.copyOfRange(lines, start - 1, end));
         String rest = end < total ? "\n… (" + (total - end) + " more lines; read with start_line " + (end + 1) + ")" : "";
@@ -215,6 +216,7 @@ public final class WorkspaceTools implements AgentSession.Tools {
 
         List<String> lines = new ArrayList<>();
         int errors = 0;
+        collect:
         for (VirtualFile vf : files) {
             Document doc = ReadAction.compute(() -> FileDocumentManager.getInstance().getDocument(vf));
             if (doc == null) continue;
@@ -224,6 +226,7 @@ public final class WorkspaceTools implements AgentSession.Tools {
             for (ProblemsAtCaret.Problem p : found.get()) {
                 if (p.severity().equals("error")) errors++;
                 lines.add(rel + ":" + (p.line() + 1) + ": " + p.severity() + ": " + p.description());
+                if (lines.size() >= MAX_PROBLEMS) break collect;
             }
         }
         int warnings = lines.size() - errors;

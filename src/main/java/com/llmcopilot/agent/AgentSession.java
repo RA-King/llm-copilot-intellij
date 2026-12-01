@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * The agent loop, with the model and the tools passed in. Nothing here knows
@@ -40,7 +41,12 @@ public final class AgentSession {
 
     public record Result(Status status, String summary, int steps) {}
 
-    public record Options(int maxSteps, int historyBudget, String environment) {}
+    /** {@code steer} hands over what the user typed while the run was going; it is read before each model turn. */
+    public record Options(int maxSteps, int historyBudget, String environment, Supplier<List<String>> steer) {
+        public Options(int maxSteps, int historyBudget, String environment) {
+            this(maxSteps, historyBudget, environment, List::of);
+        }
+    }
 
     public static Result run(String task, Model model, Tools tools, Observer observer,
                              Options options, BooleanSupplier cancelled) {
@@ -51,6 +57,7 @@ public final class AgentSession {
 
         for (int step = 1; step <= options.maxSteps(); step++) {
             if (cancelled.getAsBoolean()) return new Result(Status.STOPPED, "", step - 1);
+            takeSteering(messages, options);
             observer.turnStarted(step);
 
             StringBuilder streamed = new StringBuilder();
@@ -76,7 +83,11 @@ public final class AgentSession {
                 messages.add(new ChatMessage("user", parsed.error()));
                 continue;
             }
-            if (parsed.call() == null) return new Result(Status.DONE, parsed.text(), step);
+            if (parsed.call() == null) {
+                // Something typed while this answer was streaming still deserves a turn.
+                if (step < options.maxSteps() && takeSteering(messages, options)) continue;
+                return new Result(Status.DONE, parsed.text(), step);
+            }
 
             malformed = 0;
             AgentProtocol.ToolCall call = parsed.call();
@@ -99,5 +110,23 @@ public final class AgentSession {
         return new Result(Status.STEP_LIMIT, "Stopped after " + options.maxSteps()
             + " steps without finishing. Raise the agent step limit in the settings, or give it a narrower task.",
             options.maxSteps());
+    }
+
+    private static boolean takeSteering(List<ChatMessage> messages, Options options) {
+        List<String> notes = options.steer() == null ? List.of() : options.steer().get();
+        if (notes == null || notes.isEmpty()) return false;
+        StringBuilder text = new StringBuilder();
+        for (String note : notes) {
+            if (text.length() > 0) text.append("\n\n");
+            text.append("The user adds, while you work: ").append(note);
+        }
+        int last = messages.size() - 1;
+        // Two user turns in a row are refused by some providers, so join a pending one.
+        if ("user".equals(messages.get(last).role())) {
+            messages.set(last, new ChatMessage("user", messages.get(last).content() + "\n\n" + text));
+        } else {
+            messages.add(new ChatMessage("user", text.toString()));
+        }
+        return true;
     }
 }
