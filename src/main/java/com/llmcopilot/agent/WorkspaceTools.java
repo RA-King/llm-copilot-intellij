@@ -38,7 +38,8 @@ import java.util.regex.Pattern;
  */
 public final class WorkspaceTools implements AgentSession.Tools {
 
-    public enum Decision { RUN, SKIP }
+    /** BLOCKED: a rule in the agent's auto-approve settings refused it without asking. */
+    public enum Decision { RUN, SKIP, BLOCKED }
 
     private static final Set<String> SKIP_DIRECTORIES = Set.of(
         "node_modules", ".git", "out", "dist", "build", "target", ".venv", "venv", "__pycache__",
@@ -310,7 +311,13 @@ public final class WorkspaceTools implements AgentSession.Tools {
 
     private AgentSession.Outcome runCommand(AgentProtocol.ToolCall call, BooleanSupplier cancelled) throws Exception {
         String command = AgentProtocol.stringArg(call, "command", true);
-        if (confirmCommand.apply(command) != Decision.RUN) {
+        Decision decision = confirmCommand.apply(command);
+        if (decision == Decision.BLOCKED) {
+            return new AgentSession.Outcome(false,
+                "This command is not allowed here (the agent's auto-approve settings refuse it). Do not try to run it another way; " +
+                    "find a different approach or explain what the user needs to do.", "Blocked: " + command);
+        }
+        if (decision != Decision.RUN) {
             return new AgentSession.Outcome(false,
                 "The user chose not to run this command. Carry on without it, or finish and explain what is left.", "Skipped: " + command);
         }

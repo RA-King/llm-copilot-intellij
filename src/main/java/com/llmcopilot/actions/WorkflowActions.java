@@ -21,10 +21,12 @@ import com.intellij.openapi.wm.ToolWindowManager;
 import com.intellij.testFramework.LightVirtualFile;
 import com.intellij.ui.SimpleListCellRenderer;
 import com.llmcopilot.chat.CustomInstructions;
+import com.llmcopilot.chat.LLMChatPanel;
 import com.llmcopilot.review.CodeReview;
 import com.llmcopilot.review.SecretScan;
 import com.llmcopilot.services.AssistPrompts;
 import com.llmcopilot.services.LLMClient;
+import com.llmcopilot.settings.LLMCopilotSettings;
 import com.llmcopilot.util.Git;
 import com.llmcopilot.util.LanguageUtils;
 import org.jetbrains.annotations.NotNull;
@@ -110,6 +112,11 @@ abstract class ReviewAction extends WorkflowAction {
         });
     }
 
+    /** Possible secrets are added after this filter, so they always show. */
+    static String minimumSeverity() {
+        return LLMCopilotSettings.getInstance().getReviewMinimumSeverity();
+    }
+
     static String label(String file, CodeReview.Finding f) {
         return f.severity().name().toLowerCase(Locale.ROOT) + "  " + file + ":" + f.line() + "  " + f.message();
     }
@@ -126,14 +133,17 @@ class ReviewSelectionAction extends ReviewAction {
         Document doc = editor.getDocument();
         var sel = editor.getSelectionModel();
         int firstLine = sel.hasSelection() ? doc.getLineNumber(sel.getSelectionStart()) : 0;
-        int lastLine = sel.hasSelection() ? doc.getLineNumber(sel.getSelectionEnd()) : doc.getLineCount() - 1;
+        int lastLine = sel.hasSelection()
+            ? CodeReview.lastSelectedLine(firstLine, doc.getLineNumber(sel.getSelectionEnd()),
+                sel.getSelectionEnd() - doc.getLineStartOffset(doc.getLineNumber(sel.getSelectionEnd())))
+            : doc.getLineCount() - 1;
         String code = doc.getText().substring(doc.getLineStartOffset(firstLine), doc.getLineEndOffset(Math.max(firstLine, lastLine)));
         String language = LanguageUtils.getLanguageId(editor);
         String name = vf.getName();
 
         inBackground(project, "LLM Copilot: reviewing", () -> {
-            List<CodeReview.Finding> reviewed = CodeReview.parseFindings(
-                    ask(project, CodeReview.selectionPrompt(code, language, name, firstLine + 1))).stream()
+            List<CodeReview.Finding> reviewed = CodeReview.atLeast(CodeReview.parseFindings(
+                    ask(project, CodeReview.selectionPrompt(code, language, name, firstLine + 1))), minimumSeverity()).stream()
                 .filter(f -> f.line() >= firstLine + 1 && f.line() <= lastLine + 1)
                 .toList();
             List<Located> found = Stream.concat(reviewed.stream(),
@@ -154,7 +164,7 @@ class ReviewChangesAction extends ReviewAction {
 
         inBackground(project, "LLM Copilot: reviewing changes", () -> {
             String root = Git.run(base, "rev-parse", "--show-toplevel").trim();
-            String diff = Git.uncommittedDiff(root);
+            String diff = Git.uncommittedDiff(root) + Git.untrackedDiff(root);
             if (diff.isBlank()) {
                 onEDT(() -> Messages.showInfoMessage(project, "There are no uncommitted changes to review.", "LLM Copilot"));
                 return;
@@ -163,7 +173,8 @@ class ReviewChangesAction extends ReviewAction {
             if (annotated.length() > 30000) annotated = annotated.substring(0, 30000);
 
             // The model only sees the first 30,000 characters; the secret scan reads every added line.
-            List<CodeReview.Finding> reviewed = CodeReview.parseFindings(ask(project, CodeReview.changesPrompt(annotated)));
+            List<CodeReview.Finding> reviewed = CodeReview.atLeast(
+                CodeReview.parseFindings(ask(project, CodeReview.changesPrompt(annotated))), minimumSeverity());
             List<Located> found = Stream.concat(reviewed.stream(),
                     SecretScan.asReviewFindings(SecretScan.scanDiff(diff)).stream())
                 .filter(f -> f.file() != null)
@@ -175,6 +186,19 @@ class ReviewChangesAction extends ReviewAction {
                 .toList();
             show(project, found);
         });
+    }
+}
+
+/** The agent asks again before every command it had been allowed to run. */
+class ForgetAllowedCommandsAction extends WorkflowAction {
+    @Override public void actionPerformed(@NotNull AnActionEvent e) {
+        Project project = e.getProject();
+        if (project == null) return;
+        int count = LLMChatPanel.forgetAllowedCommands(project);
+        Messages.showInfoMessage(project, count == 0
+            ? "No commands were allowed for the agent."
+            : "The agent will ask again before running " + count + " command" + (count == 1 ? "" : "s") + " you had allowed.",
+            "LLM Copilot");
     }
 }
 

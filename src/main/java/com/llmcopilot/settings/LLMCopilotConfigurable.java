@@ -8,6 +8,7 @@ import org.jetbrains.annotations.Nls;
 import org.jetbrains.annotations.Nullable;
 
 import javax.swing.*;
+import java.util.Objects;
 
 public class LLMCopilotConfigurable implements Configurable {
 
@@ -20,6 +21,8 @@ public class LLMCopilotConfigurable implements Configurable {
     private JSpinner     spnMinDebounce, spnStatementLines, spnBlockLines, spnMinIdentifier, spnNextEditDebounce;
     private JSpinner     spnIndexMaxFiles, spnIndexMaxFileKb, spnProjectChars;
     private JSpinner     spnAgentSteps, spnAgentTimeout;
+    private JBTextArea   txtAgentAutoApprove;
+    private ComboBox<String> cmbReviewSeverity;
     private ComboBox<String> cmbProvider;
 
     private static final String[] PROVIDERS = {
@@ -87,6 +90,14 @@ public class LLMCopilotConfigurable implements Configurable {
         spnNextEditDebounce = new JSpinner(new SpinnerNumberModel(800, 200, 5000, 100));
         spnAgentSteps       = new JSpinner(new SpinnerNumberModel(25, 3, 100, 1));
         spnAgentTimeout     = new JSpinner(new SpinnerNumberModel(120, 5, 1800, 5));
+        txtAgentAutoApprove = new JBTextArea(4, 40);
+        txtAgentAutoApprove.setToolTipText(
+            "<html>One rule per line. A command prefix such as <code>npm test</code>, or a regular expression "
+          + "written as <code>/^git (status|diff)\\b/</code>, runs without asking. Put <code>!</code> in front "
+          + "(<code>!rm</code>) and the agent may never run it. A chained line such as <code>a &amp;&amp; b</code> "
+          + "runs unasked only if every part is allowed; refusals win over everything.</html>");
+        cmbReviewSeverity = new ComboBox<>(new String[] { "info", "warning", "error" });
+        cmbReviewSeverity.setToolTipText("Least severe review comment to show. Possible secrets are always shown.");
 
         chkProjectIndex   = new JBCheckBox("Index the whole project");
         chkProjectIndex.setToolTipText(
@@ -125,6 +136,9 @@ public class LLMCopilotConfigurable implements Configurable {
             .addComponent(chkCustomInstructions)
             .addLabeledComponent("Agent step limit:",        spnAgentSteps)
             .addLabeledComponent("Agent command timeout (s):", spnAgentTimeout)
+            .addLabeledComponent("Agent commands run without asking (!rule to refuse):",
+                new JBScrollPane(txtAgentAutoApprove), true)
+            .addLabeledComponent("Review comments shown from:", cmbReviewSeverity)
             .addSeparator()
             .addComponent(new JBLabel("<html><b>Ghost text</b></html>"))
             .addComponent(chkAdaptiveDebounce)
@@ -189,6 +203,8 @@ public class LLMCopilotConfigurable implements Configurable {
             || st.customInstructions   != chkCustomInstructions.isSelected()
             || st.agentMaxSteps        != (int) spnAgentSteps.getValue()
             || st.agentCommandTimeoutSeconds != (int) spnAgentTimeout.getValue()
+            || !Objects.equals(st.agentAutoApprove, txtAgentAutoApprove.getText())
+            || !Objects.equals(st.reviewMinimumSeverity, cmbReviewSeverity.getSelectedItem())
             || st.projectIndexMaxFiles != (int) spnIndexMaxFiles.getValue()
             || st.projectIndexMaxFileKb != (int) spnIndexMaxFileKb.getValue()
             || st.projectCompletionChars != (int) spnProjectChars.getValue()
@@ -228,6 +244,8 @@ public class LLMCopilotConfigurable implements Configurable {
         st.customInstructions   = chkCustomInstructions.isSelected();
         st.agentMaxSteps        = (int) spnAgentSteps.getValue();
         st.agentCommandTimeoutSeconds = (int) spnAgentTimeout.getValue();
+        st.agentAutoApprove     = txtAgentAutoApprove.getText();
+        st.reviewMinimumSeverity = (String) cmbReviewSeverity.getSelectedItem();
         st.projectIndexMaxFiles = (int) spnIndexMaxFiles.getValue();
         st.projectIndexMaxFileKb = (int) spnIndexMaxFileKb.getValue();
         st.projectCompletionChars = (int) spnProjectChars.getValue();
@@ -267,6 +285,8 @@ public class LLMCopilotConfigurable implements Configurable {
         chkCustomInstructions.setSelected(st.customInstructions);
         spnAgentSteps.setValue(st.agentMaxSteps);
         spnAgentTimeout.setValue(st.agentCommandTimeoutSeconds);
+        txtAgentAutoApprove.setText(st.agentAutoApprove == null ? "" : st.agentAutoApprove);
+        cmbReviewSeverity.setSelectedItem(st.reviewMinimumSeverity == null ? "info" : st.reviewMinimumSeverity);
         spnIndexMaxFiles.setValue(st.projectIndexMaxFiles);
         spnIndexMaxFileKb.setValue(st.projectIndexMaxFileKb);
         spnProjectChars.setValue(st.projectCompletionChars);

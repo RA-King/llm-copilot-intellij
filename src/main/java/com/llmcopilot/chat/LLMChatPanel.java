@@ -1,5 +1,6 @@
 package com.llmcopilot.chat;
 
+import com.intellij.ide.util.PropertiesComponent;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.editor.Editor;
@@ -19,6 +20,7 @@ import com.intellij.openapi.ui.Messages;
 import com.llmcopilot.actions.ProblemsAtCaret;
 import com.llmcopilot.agent.AgentProtocol;
 import com.llmcopilot.agent.AgentSession;
+import com.llmcopilot.agent.CommandApproval;
 import com.llmcopilot.agent.WorkspaceTools;
 import com.llmcopilot.settings.LLMCopilotSettings;
 import com.llmcopilot.errors.CapturedError;
@@ -86,7 +88,7 @@ public class LLMChatPanel extends JPanel {
     private record Queued(String label, Runnable start) {}
     private List<PromptFiles.PromptFile> promptFiles = List.of();
     private final JComboBox<String> modeBox = new JComboBox<>(new String[] { "Ask", "Agent" });
-    /** Commands the user said to always run, for the life of this window. */
+    /** Commands the user allowed for the life of this window. */
     private final Set<String> allowedCommands = ConcurrentHashMap.newKeySet();
 
     /** Characters of any one attachment sent with a message. */
@@ -558,13 +560,50 @@ public class LLMChatPanel extends JPanel {
     }
 
     private WorkspaceTools.Decision confirmCommand(String command) {
-        if (allowedCommands.contains(command)) return WorkspaceTools.Decision.RUN;
-        int[] choice = { 2 };
+        Map<String, Boolean> rules = CommandApproval.parseRules(LLMCopilotSettings.getInstance().getAgentAutoApprove());
+        CommandApproval.Verdict verdict = CommandApproval.judge(command, rules);
+        if (verdict == CommandApproval.Verdict.DENY) return WorkspaceTools.Decision.BLOCKED;
+        if (verdict == CommandApproval.Verdict.ALLOW || allowedCommands.contains(command)
+                || projectCommands().contains(command)) {
+            return WorkspaceTools.Decision.RUN;
+        }
+        int[] choice = { 3 };
         ApplicationManager.getApplication().invokeAndWait(() -> choice[0] = Messages.showDialog(project,
             "The agent wants to run:\n\n" + command, "Run Command?",
-            new String[] { "Run", "Always Run This", "Skip" }, 0, Messages.getQuestionIcon()));
+            new String[] { "Run", "Allow This Session", "Always in This Project", "Skip" }, 0, Messages.getQuestionIcon()));
         if (choice[0] == 1) allowedCommands.add(command);
-        return choice[0] == 0 || choice[0] == 1 ? WorkspaceTools.Decision.RUN : WorkspaceTools.Decision.SKIP;
+        if (choice[0] == 2) allowInProject(command);
+        return choice[0] >= 0 && choice[0] <= 2 ? WorkspaceTools.Decision.RUN : WorkspaceTools.Decision.SKIP;
+    }
+
+    private static final String PROJECT_COMMANDS_KEY = "llmCopilot.agent.allowedCommands";
+
+    private List<String> projectCommands() {
+        return projectCommands(project);
+    }
+
+    private static List<String> projectCommands(Project project) {
+        String saved = PropertiesComponent.getInstance(project).getValue(PROJECT_COMMANDS_KEY, "");
+        return saved.isEmpty() ? List.of() : List.of(saved.split("\n"));
+    }
+
+    private void allowInProject(String command) {
+        List<String> list = new ArrayList<>(projectCommands());
+        if (list.contains(command)) return;
+        list.add(command);
+        PropertiesComponent.getInstance(project).setValue(PROJECT_COMMANDS_KEY, String.join("\n", list));
+    }
+
+    /** Drop every command allowed from the chat, this session's and this project's; returns how many there were. */
+    public static int forgetAllowedCommands(Project project) {
+        Set<String> all = new HashSet<>(projectCommands(project));
+        LLMChatPanel panel = getInstance(project);
+        if (panel != null) {
+            all.addAll(panel.allowedCommands);
+            panel.allowedCommands.clear();
+        }
+        PropertiesComponent.getInstance(project).unsetValue(PROJECT_COMMANDS_KEY);
+        return all.size();
     }
 
     private void runAgentTask(String raw, ChatReferences.Parsed parsed, EditorContextProvider.EditorContext ctx) {

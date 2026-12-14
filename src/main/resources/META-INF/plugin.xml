@@ -274,6 +274,14 @@
             <add-to-group group-id="ToolsMenu" anchor="last"/>
         </action>
 
+        <!-- Make the agent ask again before commands it was allowed to run -->
+        <action id="LLMCopilot.ForgetAllowedCommands"
+                class="com.llmcopilot.actions.ForgetAllowedCommandsAction"
+                text="LLM Copilot: Forget Commands Allowed for the Agent"
+                description="The agent asks again before running commands you allowed for this session or project">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </action>
+
         <!-- Pull request description from the branch -->
         <action id="LLMCopilot.GeneratePullRequestDescription"
                 class="com.llmcopilot.actions.GeneratePullRequestDescriptionAction"

@@ -163,7 +163,12 @@ through it step by step, and each step shows up in the chat as it happens. It li
 reads and searches files, finds declarations through the project index, replaces
 exact passages or writes whole files, reads the errors and warnings the IDE reports
 for what it changed, and runs commands such as tests and builds. **Every command asks
-first**: *Run*, *Always Run This* (for the rest of the session), or *Skip*. Edits go
+first**: *Run*, *Allow This Session*, *Always in This Project*, or *Skip* — unless
+the *Agent commands run without asking* setting already allows it (one prefix or
+`/regex/` per line, such as `npm test`) or refuses it (`!rm`). A chained line such as
+`npm ci && npm test` runs unasked only if every part is allowed, and anything with
+`$(…)` or backticks always asks. **Tools → LLM Copilot: Forget Commands Allowed for
+the Agent** makes it ask again. Edits go
 through the editor's documents and are saved as it goes, so a test it runs sees them.
 When it finishes, a panel lists every file it touched, with **Diff** against how
 each file was before and **Undo all** to put them back, deleting any it created.
@@ -209,7 +214,9 @@ in the chat window.
 
 **Code review.** **LLM Copilot: Review Selection** (editor menu) reviews the
 selection or, with nothing selected, the whole file; **Tools → LLM Copilot:
-Review Uncommitted Changes** reviews every staged and unstaged change. Comments
+Review Uncommitted Changes** reviews every staged and unstaged change, new untracked
+files included. *Review comments shown from* in the settings hides info-level (or
+warning-level) comments. Comments
 come back as a list — severity, file, line and what to do — and choosing one
 jumps to the line. Both reviews also scan for **secrets**: cloud and API keys (AWS,
 GitHub, GitLab, OpenAI, Anthropic, Google, Slack, Stripe, npm, Hugging Face,
@@ -337,6 +344,8 @@ model name and API key, and use **LLM Copilot: Test Connection** to confirm.
 | Show status bar | `true` | Status widget in the bottom bar. |
 | Agent step limit | `25` | Most tool calls the agent may make for one task. |
 | Agent command timeout | `120` s | How long an approved agent command may run before it is stopped. |
+| Agent commands run without asking | empty | One command prefix or `/regex/` per line that runs unasked; `!` in front refuses it. |
+| Review comments shown from | `info` | Least severe review comment to show: `info`, `warning` or `error`. Possible secrets always show. |
 | Follow the repository's instruction files in chat | `true` | Read `.github/copilot-instructions.md`, `AGENTS.md` and `.github/instructions/*.instructions.md` into every chat request. |
 | Test framework | *(blank)* | Blank lets the model pick per language. |
 | Offer solutions for errors | `true` | Watch run, debug and terminal output for failures. |
