@@ -4,7 +4,7 @@ plugins {
 }
 
 group   = "com.llmcopilot"
-version = "0.0.010"
+version = "0.0.011"
 
 repositories {
     mavenCentral()
