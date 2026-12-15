@@ -85,4 +85,31 @@ class CodeReviewTest {
     @Test void findsNothingInNoIssues() {
         assertEquals(List.of(), CodeReview.parseFindings("NO ISSUES"));
     }
+
+    @Test void atLeastKeepsWhatMeetsTheFloor() {
+        List<Finding> findings = List.of(
+            new Finding(null, 1, Severity.INFO, "a"),
+            new Finding(null, 2, Severity.WARNING, "b"),
+            new Finding(null, 3, Severity.ERROR, "c"));
+        assertEquals(3, CodeReview.atLeast(findings, "info").size());
+        assertEquals(List.of(2, 3), CodeReview.atLeast(findings, "warning").stream().map(Finding::line).toList());
+        assertEquals(List.of(3), CodeReview.atLeast(findings, "error").stream().map(Finding::line).toList());
+        assertEquals(3, CodeReview.atLeast(findings, "loud").size());
+    }
+
+    @Test void lastSelectedLineLeavesOutTheLineAWholeLineSelectionStopsAt() {
+        assertEquals(8, CodeReview.lastSelectedLine(4, 9, 0));
+        assertEquals(9, CodeReview.lastSelectedLine(4, 9, 3));
+        assertEquals(4, CodeReview.lastSelectedLine(4, 4, 0));
+    }
+
+    @Test void newFileDiffReadsAsAnAddition() {
+        String diff = CodeReview.newFileDiff("src/New.java", "one\ntwo\n");
+        assertEquals("=== src/New.java\n   …\n    1 + one\n    2 + two", CodeReview.annotateDiff(diff));
+    }
+
+    @Test void newFileDiffSkipsEmptyAndBinaryFiles() {
+        assertEquals("", CodeReview.newFileDiff("a", ""));
+        assertEquals("", CodeReview.newFileDiff("a", "PNG\0\0"));
+    }
 }

@@ -73,6 +73,10 @@ public class LLMCopilotSettings implements PersistentStateComponent<LLMCopilotSe
         public int     agentMaxSteps          = 25;
         /** How long an approved agent command may run. */
         public int     agentCommandTimeoutSeconds = 120;
+        /** One rule per line: a command prefix or /regex/ the agent may run unasked, or !rule it may never run. */
+        public String  agentAutoApprove       = "";
+        /** Least severe review comment to show: info, warning or error. */
+        public String  reviewMinimumSeverity  = "info";
 
         public String  testFramework    = "";
         public String  enabledLanguages = "";
@@ -114,6 +118,11 @@ public class LLMCopilotSettings implements PersistentStateComponent<LLMCopilotSe
     public void    setCustomInstructions(boolean v) { myState.customInstructions = v; }
     public int     getAgentMaxSteps()       { return myState.agentMaxSteps; }
     public int     getAgentCommandTimeoutSeconds() { return myState.agentCommandTimeoutSeconds; }
+    public String  getAgentAutoApprove()    { return myState.agentAutoApprove == null ? "" : myState.agentAutoApprove; }
+    public String  getReviewMinimumSeverity() {
+        String v = myState.reviewMinimumSeverity;
+        return v == null || v.isBlank() ? "info" : v.trim();
+    }
     public boolean isErrorAssistEnabled()   { return myState.errorAssistEnabled; }
     public void    setErrorAssistEnabled(boolean v)   { myState.errorAssistEnabled = v; }
     public boolean isErrorAssistAutoOffer() { return myState.errorAssistAutoOffer; }

@@ -1,8 +1,12 @@
 package com.llmcopilot.util;
 
+import com.llmcopilot.review.CodeReview;
+
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -47,6 +51,22 @@ public final class Git {
     public static String uncommittedDiff(String dir) {
         String diff = quiet(dir, "diff", "HEAD", "--no-color", "-U3");
         return diff.isEmpty() ? quiet(dir, "diff", "--no-color", "-U3") : diff;
+    }
+
+    /** New files git does not track yet, which {@code git diff HEAD} leaves out, as additions. */
+    public static String untrackedDiff(String dir) {
+        StringBuilder out = new StringBuilder();
+        int taken = 0;
+        for (String file : quiet(dir, "ls-files", "--others", "--exclude-standard", "-z").split("\0")) {
+            if (file.isEmpty()) continue;
+            if (++taken > 50) break;
+            try {
+                Path path = Path.of(dir, file);
+                if (Files.size(path) > 200 * 1024) continue;
+                out.append(CodeReview.newFileDiff(file, Files.readString(path, StandardCharsets.UTF_8)));
+            } catch (IOException | RuntimeException ignored) { /* gone, or not readable */ }
+        }
+        return out.toString();
     }
 
     /** The branch a pull request from here would most likely target. */

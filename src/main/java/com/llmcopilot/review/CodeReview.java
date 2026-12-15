@@ -23,6 +23,44 @@ public final class CodeReview {
     /** {@code file} is null when reviewing a single file; {@code line} is one-based. */
     public record Finding(String file, int line, Severity severity, String message) {}
 
+    /** Findings at least as severe as {@code minimum} ("info", "warning" or "error"); anything else keeps them all. */
+    public static List<Finding> atLeast(List<Finding> findings, String minimum) {
+        int floor = rank(minimum == null ? "" : minimum.trim().toLowerCase(Locale.ROOT));
+        return findings.stream().filter(f -> rank(f.severity().name().toLowerCase(Locale.ROOT)) >= floor).toList();
+    }
+
+    private static int rank(String severity) {
+        return switch (severity) {
+            case "error" -> 2;
+            case "warning" -> 1;
+            default -> 0;
+        };
+    }
+
+    /**
+     * The last line a selection really covers. A selection made by dragging
+     * down a run of whole lines ends at column 0 of the line below, which it
+     * does not include.
+     */
+    public static int lastSelectedLine(int startLine, int endLine, int endColumn) {
+        return endColumn == 0 && endLine > startLine ? endLine - 1 : endLine;
+    }
+
+    /** A unified diff that adds {@code text} as the new file {@code file}, for files git does not track yet. */
+    public static String newFileDiff(String file, String text) {
+        if (text.indexOf('\0') >= 0) return "";
+        String body = text.replace("\r\n", "\n");
+        if (body.endsWith("\n")) body = body.substring(0, body.length() - 1);
+        if (body.isEmpty()) return "";
+        String[] lines = body.split("\n", -1);
+        StringBuilder out = new StringBuilder()
+            .append("diff --git a/").append(file).append(" b/").append(file).append('\n')
+            .append("new file mode 100644\n--- /dev/null\n+++ b/").append(file).append('\n')
+            .append("@@ -0,0 +1,").append(lines.length).append(" @@\n");
+        for (String line : lines) out.append('+').append(line).append('\n');
+        return out.toString();
+    }
+
     /** Prefix each line with its one-based number, starting from {@code firstLine}. */
     public static String numberLines(String code, int firstLine) {
         String[] lines = code.split("\n", -1);
